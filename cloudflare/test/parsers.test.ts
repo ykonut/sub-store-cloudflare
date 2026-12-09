@@ -388,6 +388,38 @@ describe("target renderers", () => {
     expect(withKeyConfig.endpoints[0].auth_key).toBe("tskey-auth-test-12345");
   });
 
+  it("supports exclude_filter and rewrites pruned regional route targets to route.final", async () => {
+    const sample = [
+      `vless://${UUID}@hk.example.com:443?security=tls&sni=hk.example.com#✈️香港 01`,
+      `vless://${UUID}@hk2.example.com:443?security=tls&sni=hk2.example.com#✈️香港 2x 高倍率`,
+    ].join("\n");
+    const customTemplate = {
+      outbounds: [
+        { type: "selector", tag: "节点选择", outbounds: ["自动选择", "新加坡", "DIRECT"] },
+        { type: "urltest", tag: "自动选择", outbounds: ["$all"], exclude_filter: "(?i)2x|倍率" },
+        { type: "urltest", tag: "新加坡", filter: "(?i)新|sg|singapore" },
+        { type: "direct", tag: "DIRECT" },
+      ],
+      route: {
+        final: "节点选择",
+        rules: [
+          { domain_suffix: ["ipv64.net"], outbound: "新加坡" },
+        ],
+      },
+    };
+    const result = await convertSubscriptionContent({
+      content: sample,
+      target: "sing-box",
+      template: { id: "custom-sb", name: "Custom SB", target: "sing-box", config: customTemplate },
+    });
+    const parsed = JSON.parse(result.content) as { outbounds: Node[]; route: { rules: Node[] } };
+    const autoGroup = parsed.outbounds.find((item) => item.tag === "自动选择");
+    expect(autoGroup?.outbounds).toEqual(["✈️香港 01"]);
+    expect("exclude_filter" in (autoGroup || {})).toBe(false);
+    expect(parsed.outbounds.some((item) => item.tag === "新加坡")).toBe(false);
+    expect(parsed.route.rules[0]).toEqual({ domain_suffix: ["ipv64.net"], outbound: "节点选择" });
+  });
+
   it("emits mihomo transport options", async () => {
     const result = await convertSubscriptionContent({ content, target: "mihomo" });
     const document = parseYaml(result.content) as { proxies: Node[] };

@@ -2370,7 +2370,7 @@ function renderSingBoxTemplateJson(nodeOutbounds: SingBoxOutbound[], rawConfig: 
         ),
       );
       if (members.length === 0) continue;
-      const { filter: _filter, outbounds: _outbounds, ...rest } = item;
+      const { filter: _filter, exclude_filter: _excludeFilter, outbounds: _outbounds, ...rest } = item;
       const nextGroup: Record<string, unknown> = { ...rest, outbounds: members };
       if (typeof nextGroup.default === "string" && !members.includes(nextGroup.default)) {
         nextGroup.default = members[0];
@@ -2388,6 +2388,24 @@ function renderSingBoxTemplateJson(nodeOutbounds: SingBoxOutbound[], rawConfig: 
 
   appendNodeOutbounds();
   document.outbounds = renderedOutbounds;
+
+  // Rewrite route rules whose target group was pruned (e.g. empty regional group) to route.final.
+  if (document.route && typeof document.route === "object") {
+    const route = document.route as Record<string, unknown>;
+    const fallbackOutbound = typeof route.final === "string" && emittedTags.has(route.final) ? route.final : undefined;
+    if (fallbackOutbound && Array.isArray(route.rules)) {
+      route.rules = route.rules.map((rule) => {
+        if (rule && typeof rule === "object" && typeof (rule as Record<string, unknown>).outbound === "string") {
+          const target = String((rule as Record<string, unknown>).outbound);
+          if (!emittedTags.has(target)) {
+            return { ...(rule as Record<string, unknown>), outbound: fallbackOutbound };
+          }
+        }
+        return rule;
+      });
+    }
+  }
+
   return JSON.stringify(document, null, 2);
 }
 
@@ -2407,7 +2425,13 @@ function expandSingBoxGroupOutbounds(group: Record<string, unknown>, nodeTags: s
       entries.push(item);
     }
   }
-  return uniqueStrings(entries);
+  const unique = uniqueStrings(entries);
+  if (typeof group.exclude_filter === "string" && group.exclude_filter.trim()) {
+    const excludeRegex = compileRegex(group.exclude_filter);
+    const nodeTagSet = new Set(nodeTags);
+    return unique.filter((tag) => !nodeTagSet.has(tag) || !excludeRegex.test(tag));
+  }
+  return unique;
 }
 
 function cleanSingBoxEndpoint(endpoint: Record<string, unknown>) {
