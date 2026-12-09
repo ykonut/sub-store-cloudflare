@@ -79,7 +79,7 @@ export async function buildSubscriptionResult(options: BuildOptions) {
   const internal: InternalBuildOptions = { ...options, responseMetadata: new Map(), budget: createSubrequestBudget(options.settings) };
   const proxies = await loadProxyNodes(internal);
   if (proxies.length === 0) throw new Error("No available nodes found");
-  const body = renderTarget(proxies, options.target, options.requestUrl, options.template?.config);
+  const body = renderTarget(proxies, options.target, options.requestUrl, options.template);
   return { body, metadata: selectResponseMetadata(internal), nodes: proxies.length };
 }
 
@@ -149,7 +149,7 @@ export async function convertSubscriptionContent(input: {
     budget: createSubrequestBudget(input.settings),
   }));
   const supported = processed.filter((proxy) => isTargetCompatible(proxy, input.target));
-  const output = renderTarget(supported, input.target, new URL("https://sub-store.local/convert"), input.template?.config);
+  const output = renderTarget(supported, input.target, new URL("https://sub-store.local/convert"), input.template);
   return {
     content: output,
     parsed: parsed.length,
@@ -1885,7 +1885,7 @@ function toSurfboardProxyLine(proxy: ProxyNode) {
     : undefined;
 }
 
-function renderTarget(proxies: ProxyNode[], target: SubscriptionTarget, requestUrl: URL, template?: RoutingTemplateConfig) {
+function renderTarget(proxies: ProxyNode[], target: SubscriptionTarget, requestUrl: URL, template?: RoutingTemplate) {
   if (proxies.length === 0) throw new Error(`No supported nodes for ${target} output`);
   switch (target) {
     case "surge": return renderSurgeProxies(proxies);
@@ -1894,14 +1894,14 @@ function renderTarget(proxies: ProxyNode[], target: SubscriptionTarget, requestU
     case "loon": return renderLoonProxies(proxies);
     case "egern": return renderEgernYaml(proxies);
     case "qx": return renderQxProxies(proxies);
-    case "sing-box": return renderSingBoxJson(proxies);
+    case "sing-box": return renderSingBoxJson(proxies, template);
     case "v2ray": return base64Utf8(renderProxyUris(proxies));
     case "uri":
     case "shadowrocket": return renderProxyUris(proxies);
     case "json": return JSON.stringify({ proxies }, null, 2);
     case "mihomo":
     case "stash":
-    default: return renderMihomoYaml(proxies, requestUrl, template);
+    default: return renderMihomoYaml(proxies, requestUrl, template?.config);
   }
 }
 
@@ -2250,10 +2250,14 @@ function formatAlpn(value: unknown) {
   return stringSetting(value);
 }
 
-function renderSingBoxJson(proxies: ProxyNode[]) {
+function renderSingBoxJson(proxies: ProxyNode[], template?: RoutingTemplate) {
   const nodeOutbounds = proxies.map(toSingBoxOutbound).filter(isSingBoxOutbound);
   const tags = nodeOutbounds.map((outbound) => String(outbound.tag));
   if (tags.length === 0) throw new Error("No supported nodes for sing-box output");
+
+  if (template && isSingBoxTemplate(template)) {
+    return renderSingBoxTemplateJson(nodeOutbounds, template.config);
+  }
 
   const outbounds = [
     {
@@ -2287,6 +2291,137 @@ function renderSingBoxJson(proxies: ProxyNode[]) {
     null,
     2,
   );
+}
+
+function isSingBoxTemplate(template: RoutingTemplate) {
+  if (template.target === "sing-box") return true;
+  const config = template.config;
+  return Boolean(config && Array.isArray(config.outbounds) && config.route && typeof config.route === "object");
+}
+
+function renderSingBoxTemplateJson(nodeOutbounds: SingBoxOutbound[], rawConfig: RoutingTemplateConfig) {
+  const document = structuredClone(rawConfig) as Record<string, unknown>;
+  const nodeTags = nodeOutbounds.map((outbound) => String(outbound.tag));
+  const nodeTagSet = new Set(nodeTags);
+
+  const rawEndpoints = Array.isArray(document.endpoints) ? (document.endpoints as Array<Record<string, unknown>>) : [];
+  const cleanedEndpoints = rawEndpoints.map(cleanSingBoxEndpoint);
+  if (Array.isArray(document.endpoints)) document.endpoints = cleanedEndpoints;
+  const endpointTagSet = new Set(cleanedEndpoints.map((item) => String(item.tag || "")).filter(Boolean));
+
+  const templateOutbounds = Array.isArray(document.outbounds)
+    ? (document.outbounds as Array<Record<string, unknown>>)
+    : [];
+
+  const nonGroupTags = new Set<string>(endpointTagSet);
+  for (const item of templateOutbounds) {
+    if (item && typeof item === "object" && item.type !== "selector" && item.type !== "urltest" && item.type !== "$nodes" && typeof item.tag === "string") {
+      nonGroupTags.add(item.tag);
+    }
+  }
+
+  const expandedGroups = new Map<string, string[]>();
+  for (const item of templateOutbounds) {
+    if (!item || typeof item !== "object" || (item.type !== "selector" && item.type !== "urltest") || typeof item.tag !== "string") continue;
+    expandedGroups.set(item.tag, expandSingBoxGroupOutbounds(item, nodeTags));
+  }
+
+  // Iteratively prune selector/urltest groups whose resolved outbound list becomes empty.
+  const activeGroupTags = new Set<string>(expandedGroups.keys());
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const tag of activeGroupTags) {
+      const members = (expandedGroups.get(tag) || []).filter(
+        (member) => nodeTagSet.has(member) || nonGroupTags.has(member) || (activeGroupTags.has(member) && member !== tag),
+      );
+      if (members.length === 0) {
+        activeGroupTags.delete(tag);
+        changed = true;
+      }
+    }
+  }
+
+  const renderedOutbounds: Array<Record<string, unknown>> = [];
+  const emittedTags = new Set<string>(endpointTagSet);
+  let insertedNodes = false;
+
+  const appendNodeOutbounds = () => {
+    if (insertedNodes) return;
+    insertedNodes = true;
+    for (const node of nodeOutbounds) {
+      if (emittedTags.has(node.tag)) continue;
+      emittedTags.add(node.tag);
+      renderedOutbounds.push(node);
+    }
+  };
+
+  for (const item of templateOutbounds) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "$nodes") {
+      appendNodeOutbounds();
+      continue;
+    }
+    if ((item.type === "selector" || item.type === "urltest") && typeof item.tag === "string") {
+      if (!activeGroupTags.has(item.tag)) continue;
+      const members = uniqueStrings(
+        (expandedGroups.get(item.tag) || []).filter(
+          (member) => nodeTagSet.has(member) || nonGroupTags.has(member) || (activeGroupTags.has(member) && member !== item.tag),
+        ),
+      );
+      if (members.length === 0) continue;
+      const { filter: _filter, outbounds: _outbounds, ...rest } = item;
+      const nextGroup: Record<string, unknown> = { ...rest, outbounds: members };
+      if (typeof nextGroup.default === "string" && !members.includes(nextGroup.default)) {
+        nextGroup.default = members[0];
+      }
+      emittedTags.add(item.tag);
+      renderedOutbounds.push(nextGroup);
+      continue;
+    }
+    if (item.type === "direct" && !insertedNodes) {
+      appendNodeOutbounds();
+    }
+    if (typeof item.tag === "string") emittedTags.add(item.tag);
+    renderedOutbounds.push(item);
+  }
+
+  appendNodeOutbounds();
+  document.outbounds = renderedOutbounds;
+  return JSON.stringify(document, null, 2);
+}
+
+function expandSingBoxGroupOutbounds(group: Record<string, unknown>, nodeTags: string[]) {
+  const entries: string[] = [];
+  if (typeof group.filter === "string" && group.filter.trim()) {
+    entries.push(...findNamesByRegex(nodeTags, group.filter));
+  }
+  const items = Array.isArray(group.outbounds) ? group.outbounds.map(String) : [];
+  for (const item of items) {
+    if (item === "$all") {
+      entries.push(...nodeTags);
+    } else if (item.startsWith("$filter:")) {
+      const pattern = item.slice("$filter:".length).trim();
+      if (pattern) entries.push(...findNamesByRegex(nodeTags, pattern));
+    } else if (item) {
+      entries.push(item);
+    }
+  }
+  return uniqueStrings(entries);
+}
+
+function cleanSingBoxEndpoint(endpoint: Record<string, unknown>) {
+  if (!endpoint || typeof endpoint !== "object" || endpoint.type !== "tailscale") return endpoint;
+  const cleaned = { ...endpoint };
+  for (const optionalKey of ["auth_key", "hostname", "control_url", "exit_node"]) {
+    if (typeof cleaned[optionalKey] === "string" && cleaned[optionalKey].trim() === "") {
+      delete cleaned[optionalKey];
+    }
+  }
+  if (Array.isArray(cleaned.advertise_routes) && cleaned.advertise_routes.length === 0) {
+    delete cleaned.advertise_routes;
+  }
+  return cleaned;
 }
 
 function toSingBoxOutbound(proxy: ProxyNode): SingBoxOutbound | undefined {

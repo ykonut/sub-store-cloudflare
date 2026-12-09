@@ -29,6 +29,16 @@
       "id": "mihomo-basic",
       "label": "Small basic template",
       "useWhen": "Smallest readable Mihomo output for debugging or heavy customization."
+    },
+    {
+      "id": "sing-box-multi",
+      "label": "sing-box multi-platform (1.12+)",
+      "useWhen": "Single-link sing-box 1.12+ TUN + DNS + rule-set template for iOS SFI, macOS SFM, and Android SFA."
+    },
+    {
+      "id": "sing-box-tailscale",
+      "label": "sing-box + Tailscale bidirectional (1.12+)",
+      "useWhen": "Single-link sing-box 1.12+ template with native Tailscale endpoint, MagicDNS, and bidirectional inbound/outbound rules."
     }
   ],
   "filters": [

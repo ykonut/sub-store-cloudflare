@@ -157,7 +157,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/identifier" },
         "name": { "type": "string" },
-        "target": { "enum": ["mihomo", "stash"] },
+        "target": { "enum": ["mihomo", "stash", "sing-box"] },
         "config": { "type": "object" }
       },
       "required": ["id", "name", "target", "config"]

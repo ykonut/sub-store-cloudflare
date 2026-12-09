@@ -95,7 +95,14 @@ async function main() {
   state.seeded = true;
 
   const baseUrl = baseUrlFor(workerName, deployment, deployResult.stdout + deployResult.stderr);
-  const verification = verifyDeployment({ baseUrl, adminToken, downloadToken, collections: setup.collections || [] });
+  const verification = verifyDeployment({
+    baseUrl,
+    adminToken,
+    downloadToken,
+    sources: setup.sources || [],
+    collections: setup.collections || [],
+    downloadTargets,
+  });
   state.verified = verification.ok;
 
   printResult({
@@ -244,7 +251,7 @@ function setSecret(key, value) {
   info(`Set Worker secret ${key}.`);
 }
 
-function verifyDeployment({ baseUrl, adminToken, downloadToken, collections }) {
+function verifyDeployment({ baseUrl, adminToken, downloadToken, sources = [], collections, downloadTargets = ["mihomo"] }) {
   const checks = [];
   const adminPaths = ["/api/env", "/api/templates", "/api/sources", "/api/collections"];
   for (const path of adminPaths) {
@@ -254,7 +261,10 @@ function verifyDeployment({ baseUrl, adminToken, downloadToken, collections }) {
   const collectionId = collections.map((collection) => stringValue(collection.id || collection.name)).find(Boolean);
   if (collectionId) {
     checks.push(fetchCheck(`${baseUrl}/api/link/collection/${encodeURIComponent(collectionId)}`, `/api/link/collection/${collectionId}`, adminToken));
-    checks.push(fetchCheck(`${baseUrl}/download/collection/${encodeURIComponent(collectionId)}/mihomo?token=${encodeURIComponent(downloadToken)}`, `/download/collection/${collectionId}/mihomo`));
+    if (sources.length > 0) {
+      const checkTarget = downloadTargets.includes("sing-box") ? "sing-box" : "mihomo";
+      checks.push(fetchCheck(`${baseUrl}/download/collection/${encodeURIComponent(collectionId)}/${checkTarget}?token=${encodeURIComponent(downloadToken)}`, `/download/collection/${collectionId}/${checkTarget}`));
+    }
   }
 
   const failedChecks = checks.filter((check) => !check.ok);

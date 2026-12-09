@@ -233,6 +233,229 @@ function withoutEmojiLabels(input: unknown): unknown {
 
 export const ACL4SSR_NO_EMOJI_TEMPLATE = withoutEmojiLabels(ACL4SSR_TEMPLATE) as RoutingTemplateConfig;
 
+function singBoxRuleSet(tag: string, repo: "sing-geosite" | "sing-geoip", detour = "🚀 节点选择") {
+  return {
+    tag,
+    type: "remote",
+    format: "binary",
+    url: `https://raw.githubusercontent.com/SagerNet/${repo}/rule-set/${tag}.srs`,
+    download_detour: detour,
+  };
+}
+
+function buildSingBoxTemplate(options: { withTailscale: boolean }): RoutingTemplateConfig {
+  const { withTailscale } = options;
+  const dnsServers: Array<Record<string, unknown>> = [
+    { tag: "dns_direct", type: "https", server: "223.5.5.5" },
+    { tag: "dns_proxy", type: "https", server: "1.1.1.1", detour: "🚀 节点选择" },
+    { tag: "dns_fakeip", type: "fakeip", inet4_range: "198.18.0.0/15", inet6_range: "fc00::/18" },
+  ];
+  const dnsRules: Array<Record<string, unknown>> = [];
+  if (withTailscale) {
+    dnsServers.push({
+      tag: "dns_tailscale",
+      type: "tailscale",
+      endpoint: "ts-ep",
+      accept_default_resolvers: false,
+    });
+    dnsRules.push({
+      domain_suffix: ["ts.net"],
+      server: "dns_tailscale",
+    });
+  }
+  dnsRules.push(
+    { rule_set: ["geosite-private", "geosite-cn"], server: "dns_direct" },
+    { query_type: ["A", "AAAA"], server: "dns_fakeip", rewrite_ttl: 1 },
+  );
+
+  const routeRules: Array<Record<string, unknown>> = [
+    { action: "sniff" },
+    { protocol: "dns", action: "hijack-dns" },
+    { clash_mode: "direct", outbound: "DIRECT" },
+    { clash_mode: "global", outbound: "🚀 节点选择" },
+  ];
+  if (withTailscale) {
+    routeRules.push(
+      { inbound: ["ts-ep"], outbound: "DIRECT" },
+      { ip_cidr: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], outbound: "ts-ep" },
+      { domain_suffix: ["ts.net"], outbound: "ts-ep" },
+    );
+  }
+  routeRules.push(
+    { ip_is_private: true, outbound: "DIRECT" },
+    { rule_set: ["geosite-private"], outbound: "DIRECT" },
+    { rule_set: ["geosite-openai", "geosite-anthropic", "geosite-google-gemini"], outbound: "💬 AI 服务" },
+    { rule_set: ["geosite-youtube", "geosite-netflix", "geosite-disney"], outbound: "🌏 国外媒体" },
+    { rule_set: ["geosite-apple"], outbound: "🍎 苹果服务" },
+    { rule_set: ["geosite-microsoft"], outbound: "Ⓜ️ 微软服务" },
+    { rule_set: ["geosite-cn", "geoip-cn"], outbound: "DIRECT" },
+  );
+
+  return {
+    log: { level: "info", timestamp: true },
+    experimental: {
+      cache_file: {
+        enabled: true,
+        store_fakeip: true,
+        store_rdrc: true,
+      },
+    },
+    dns: {
+      servers: dnsServers,
+      rules: dnsRules,
+      final: "dns_proxy",
+      independent_cache: true,
+    },
+    inbounds: [
+      {
+        type: "tun",
+        tag: "tun-in",
+        address: ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+        auto_route: true,
+        strict_route: true,
+        stack: "mixed",
+        platform: {
+          http_proxy: {
+            enabled: true,
+            server: "127.0.0.1",
+            server_port: 7890,
+          },
+        },
+      },
+      {
+        type: "mixed",
+        tag: "mixed-in",
+        listen: "127.0.0.1",
+        listen_port: 7890,
+      },
+    ],
+    ...(withTailscale
+      ? {
+          endpoints: [
+            {
+              type: "tailscale",
+              tag: "ts-ep",
+              state_directory: "tailscale",
+              auth_key: "",
+              control_url: "https://controlplane.tailscale.com",
+              ephemeral: false,
+              accept_routes: true,
+            },
+          ],
+        }
+      : {}),
+    outbounds: [
+      {
+        type: "selector",
+        tag: "🚀 节点选择",
+        outbounds: ["♻️ 自动选择", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🚀 手动切换", "DIRECT"],
+        default: "♻️ 自动选择",
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "urltest",
+        tag: "♻️ 自动选择",
+        outbounds: ["$all"],
+        url: TEST_URL,
+        interval: "5m",
+        tolerance: 50,
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "selector",
+        tag: "🚀 手动切换",
+        outbounds: ["$all"],
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "selector",
+        tag: "💬 AI 服务",
+        outbounds: ["🚀 节点选择", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "♻️ 自动选择", "🚀 手动切换"],
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "selector",
+        tag: "🌏 国外媒体",
+        outbounds: ["🚀 节点选择", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "♻️ 自动选择", "🚀 手动切换"],
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "selector",
+        tag: "🍎 苹果服务",
+        outbounds: ["DIRECT", "🚀 节点选择", "♻️ 自动选择"],
+        default: "DIRECT",
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "selector",
+        tag: "Ⓜ️ 微软服务",
+        outbounds: ["DIRECT", "🚀 节点选择", "♻️ 自动选择"],
+        default: "DIRECT",
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "urltest",
+        tag: "🇭🇰 香港节点",
+        filter: "香港|港|HK|Hong Kong|HongKong",
+        url: TEST_URL,
+        interval: "5m",
+        tolerance: 50,
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "urltest",
+        tag: "🇯🇵 日本节点",
+        filter: "日本|东京|東京|大阪|JP|Japan",
+        url: TEST_URL,
+        interval: "5m",
+        tolerance: 50,
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "urltest",
+        tag: "🇸🇬 新加坡节点",
+        filter: "新加坡|狮城|獅城|SG|Singapore",
+        url: TEST_URL,
+        interval: "5m",
+        tolerance: 50,
+        interrupt_exist_connections: false,
+      },
+      {
+        type: "urltest",
+        tag: "🇺🇸 美国节点",
+        filter: "美国|美國|US|USA|United States|洛杉矶|硅谷|圣何塞|西雅图",
+        url: TEST_URL,
+        interval: "5m",
+        tolerance: 50,
+        interrupt_exist_connections: false,
+      },
+      { type: "direct", tag: "DIRECT" },
+    ],
+    route: {
+      default_domain_resolver: "dns_direct",
+      auto_detect_interface: true,
+      final: "🚀 节点选择",
+      rules: routeRules,
+      rule_set: [
+        singBoxRuleSet("geosite-private", "sing-geosite"),
+        singBoxRuleSet("geosite-cn", "sing-geosite"),
+        singBoxRuleSet("geoip-cn", "sing-geoip"),
+        singBoxRuleSet("geosite-openai", "sing-geosite"),
+        singBoxRuleSet("geosite-anthropic", "sing-geosite"),
+        singBoxRuleSet("geosite-google-gemini", "sing-geosite"),
+        singBoxRuleSet("geosite-youtube", "sing-geosite"),
+        singBoxRuleSet("geosite-netflix", "sing-geosite"),
+        singBoxRuleSet("geosite-disney", "sing-geosite"),
+        singBoxRuleSet("geosite-apple", "sing-geosite"),
+        singBoxRuleSet("geosite-microsoft", "sing-geosite"),
+      ],
+    },
+  };
+}
+
+export const SING_BOX_MULTI_TEMPLATE = buildSingBoxTemplate({ withTailscale: false });
+export const SING_BOX_TAILSCALE_TEMPLATE = buildSingBoxTemplate({ withTailscale: true });
+
 export const BUILTIN_TEMPLATES = [
   { id: "mihomo-basic", name: "Mihomo Basic", target: "mihomo", config: MIHOMO_BASIC_TEMPLATE },
   { id: "acl4ssr-mihomo", name: "ACL4SSR Mihomo", target: "mihomo", config: ACL4SSR_TEMPLATE },
@@ -240,6 +463,8 @@ export const BUILTIN_TEMPLATES = [
   { id: "loyalsoldier-whitelist", name: "Loyalsoldier 白名单", target: "mihomo", config: LOYALSOLDIER_WHITELIST_TEMPLATE },
   { id: "loyalsoldier-blacklist", name: "Loyalsoldier 黑名单", target: "mihomo", config: LOYALSOLDIER_BLACKLIST_TEMPLATE },
   { id: "ai-streaming-mihomo", name: "AI + Streaming", target: "mihomo", config: AI_STREAMING_TEMPLATE },
+  { id: "sing-box-multi", name: "sing-box 多端通用 (1.12+)", target: "sing-box", config: SING_BOX_MULTI_TEMPLATE },
+  { id: "sing-box-tailscale", name: "sing-box 多端 + Tailscale 双向 (1.12+)", target: "sing-box", config: SING_BOX_TAILSCALE_TEMPLATE },
 ] satisfies Array<Pick<TemplateRecord, "id" | "name" | "target" | "config">>;
 
 export const BUILTIN_TEMPLATE_IDS = new Set(BUILTIN_TEMPLATES.map((template) => template.id));

@@ -257,11 +257,12 @@ export async function prepareTemplateUpsert(env: SubStoreEnv, input: Partial<Tem
   const id = toId(input.id || input.name || "template");
   if (BUILTIN_TEMPLATE_IDS.has(id)) throw new Error("Built-in templates cannot be modified");
   const existing = await getTemplate(env, id);
+  const target = normalizeTargetValue(input.target || existing?.target || "mihomo");
   const template: TemplateRecord = {
     id,
     name: stringValue(input.name, existing?.name || id),
-    target: normalizeTargetValue(input.target || existing?.target || "mihomo"),
-    config: parseConfig(input.config || existing?.config || DEFAULT_TEMPLATE_CONFIG),
+    target,
+    config: parseConfig(input.config || existing?.config || DEFAULT_TEMPLATE_CONFIG, target),
     createdAt: existing?.createdAt || options.createdAt || now,
     updatedAt: now,
   };
@@ -419,11 +420,12 @@ function templateImportStatements(env: SubStoreEnv, templates: Partial<TemplateR
     .filter((input) => !BUILTIN_TEMPLATE_IDS.has(toId(input.id || input.name || "template")))
     .map((input, index) => {
       const id = toId(input.id || input.name || "template");
+      const target = normalizeTargetValue(input.target);
       return templateUpsertStatement(env, {
         id,
         name: stringValue(input.name, id),
-        target: normalizeTargetValue(input.target),
-        config: parseConfig(input.config || DEFAULT_TEMPLATE_CONFIG),
+        target,
+        config: parseConfig(input.config || DEFAULT_TEMPLATE_CONFIG, target),
         createdAt: now + index,
         updatedAt: now,
       });
@@ -479,11 +481,12 @@ function collectionFromRow(row: CollectionRow): CollectionRecord {
 }
 
 function templateFromRow(row: TemplateRow): TemplateRecord {
+  const target = normalizeTargetValue(row.target);
   return {
     id: row.id,
     name: row.name,
-    target: normalizeTargetValue(row.target),
-    config: parseConfig(parseJson(row.config_json, DEFAULT_TEMPLATE_CONFIG)),
+    target,
+    config: parseConfig(parseJson(row.config_json, DEFAULT_TEMPLATE_CONFIG), target),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -579,16 +582,19 @@ function normalizeTemplateInput(input: unknown): Partial<TemplateRecord> | undef
   const id = stringValue(template.id || template.name, "");
   if (!id) return undefined;
   if (BUILTIN_TEMPLATE_IDS.has(id)) return undefined;
+  const target = normalizeTargetValue(template.target);
   return {
     id,
     name: stringValue(template.name, id),
-    target: normalizeTargetValue(template.target),
-    config: parseConfig(template.config || {}),
+    target,
+    config: parseConfig(template.config || {}, target),
   };
 }
 
-function parseConfig(value: unknown) {
-  return value && typeof value === "object" ? normalizeMihomoTemplateConfig(value as JsonObject) : BUILTIN_TEMPLATES[0].config;
+function parseConfig(value: unknown, target: SubscriptionTarget = "mihomo") {
+  if (!value || typeof value !== "object") return BUILTIN_TEMPLATES[0].config;
+  if (target === "sing-box") return { ...(value as JsonObject) };
+  return normalizeMihomoTemplateConfig(value as JsonObject);
 }
 
 export function normalizeMihomoTemplateConfig(input: JsonObject) {

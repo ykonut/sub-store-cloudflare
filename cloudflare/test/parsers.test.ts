@@ -6,6 +6,7 @@ import {
   convertSubscriptionContent,
   validateSubscriptionContent,
 } from "../src/lib/subscription";
+import { SING_BOX_MULTI_TEMPLATE, SING_BOX_TAILSCALE_TEMPLATE } from "../src/lib/defaults";
 import type { SubscriptionCollection, SubscriptionSource, SubscriptionTarget } from "../src/types";
 
 type Node = Record<string, unknown>;
@@ -324,6 +325,67 @@ describe("target renderers", () => {
     expect("server_port" in byTag("hy2-single")).toBe(false);
     expect(byTag("hy2-plain").server_port).toBe(8443);
     expect("server_ports" in byTag("hy2-plain")).toBe(false);
+  });
+
+  it("renders sing-box-multi template with regional pruning and modern 1.12+ schema", async () => {
+    const sample = [
+      `vless://${UUID}@hk.example.com:443?security=tls&sni=hk.example.com#香港 01`,
+      `trojan://secret@jp.example.com:443?sni=jp.example.com#日本 01`,
+    ].join("\n");
+    const result = await convertSubscriptionContent({
+      content: sample,
+      target: "sing-box",
+      template: { id: "sing-box-multi", name: "sing-box Multi", target: "sing-box", config: SING_BOX_MULTI_TEMPLATE },
+    });
+    const config = JSON.parse(result.content) as {
+      inbounds: Node[];
+      outbounds: Node[];
+      dns: { servers: Node[]; rules: Node[] };
+      route: { default_domain_resolver: string; rules: Node[]; rule_set: Node[] };
+    };
+    const byTag = (tag: string) => config.outbounds.find((item) => item.tag === tag);
+
+    expect(config.inbounds.some((item) => item.type === "tun")).toBe(true);
+    expect(config.route.default_domain_resolver).toBe("dns_direct");
+    expect((byTag("♻️ 自动选择")?.outbounds as string[])).toEqual(["香港 01", "日本 01"]);
+    expect((byTag("🇭🇰 香港节点")?.outbounds as string[])).toEqual(["香港 01"]);
+    expect((byTag("🇯🇵 日本节点")?.outbounds as string[])).toEqual(["日本 01"]);
+    expect(byTag("🇸🇬 新加坡节点")).toBeUndefined();
+    expect(byTag("🇺🇸 美国节点")).toBeUndefined();
+    expect((byTag("🚀 节点选择")?.outbounds as string[])).not.toContain("🇸🇬 新加坡节点");
+    expect((byTag("🚀 节点选择")?.outbounds as string[])).not.toContain("🇺🇸 美国节点");
+    expect("filter" in (byTag("🇭🇰 香港节点") || {})).toBe(false);
+  });
+
+  it("renders sing-box-tailscale template with bidirectional rules and cleans blank auth_key", async () => {
+    const sample = `vless://${UUID}@hk.example.com:443?security=tls&sni=hk.example.com#香港 01`;
+    const blankKeyResult = await convertSubscriptionContent({
+      content: sample,
+      target: "sing-box",
+      template: { id: "sing-box-tailscale", name: "sing-box Tailscale", target: "sing-box", config: SING_BOX_TAILSCALE_TEMPLATE },
+    });
+    const blankConfig = JSON.parse(blankKeyResult.content) as {
+      endpoints: Node[];
+      dns: { servers: Node[]; rules: Node[] };
+      route: { rules: Node[] };
+    };
+
+    expect(blankConfig.endpoints).toHaveLength(1);
+    expect(blankConfig.endpoints[0]).toMatchObject({ type: "tailscale", tag: "ts-ep", state_directory: "tailscale", accept_routes: true });
+    expect("auth_key" in blankConfig.endpoints[0]).toBe(false);
+    expect(blankConfig.dns.servers.some((item) => item.type === "tailscale" && item.endpoint === "ts-ep")).toBe(true);
+    expect(blankConfig.route.rules).toContainEqual({ inbound: ["ts-ep"], outbound: "DIRECT" });
+    expect(blankConfig.route.rules).toContainEqual({ ip_cidr: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], outbound: "ts-ep" });
+
+    const withKeyTemplate = structuredClone(SING_BOX_TAILSCALE_TEMPLATE) as Record<string, unknown>;
+    (withKeyTemplate.endpoints as Node[])[0].auth_key = "tskey-auth-test-12345";
+    const withKeyResult = await convertSubscriptionContent({
+      content: sample,
+      target: "sing-box",
+      template: { id: "my-ts", name: "My TS", target: "sing-box", config: withKeyTemplate },
+    });
+    const withKeyConfig = JSON.parse(withKeyResult.content) as { endpoints: Node[] };
+    expect(withKeyConfig.endpoints[0].auth_key).toBe("tskey-auth-test-12345");
   });
 
   it("emits mihomo transport options", async () => {
