@@ -1,0 +1,151 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # Daily at 03:15 UTC (11:15 Asia/Shanghai)
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'ykonut/sub-store-cloudflare'
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_REPO: realchendahuang/sub-store-cloudflare
+      UPSTREAM_BRANCH: main
+      TARGET_BRANCH: main
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout fork repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Fetch upstream and check for updates
+        id: check
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream "${UPSTREAM_BRANCH}"
+
+          UPSTREAM_FULL_SHA="$(git rev-parse "upstream/${UPSTREAM_BRANCH}")"
+          UPSTREAM_SHORT_SHA="$(git rev-parse --short "upstream/${UPSTREAM_BRANCH}")"
+          echo "upstream_full_sha=${UPSTREAM_FULL_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "upstream_short_sha=${UPSTREAM_SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "status=up_to_date" >> "${GITHUB_OUTPUT}"
+            echo "Already up to date with ${UPSTREAM_REPO}@${UPSTREAM_SHORT_SHA}."
+            exit 0
+          fi
+
+          COMMIT_COUNT="$(git rev-list --count "HEAD..upstream/${UPSTREAM_BRANCH}")"
+          echo "commit_count=${COMMIT_COUNT}" >> "${GITHUB_OUTPUT}"
+          git log --oneline -n 20 "HEAD..upstream/${UPSTREAM_BRANCH}" > /tmp/upstream-commits.txt
+
+          if git merge --no-edit "upstream/${UPSTREAM_BRANCH}"; then
+            if git push origin "HEAD:${TARGET_BRANCH}"; then
+              echo "status=merged" >> "${GITHUB_OUTPUT}"
+              echo "Successfully merged and pushed ${COMMIT_COUNT} commit(s) from upstream/${UPSTREAM_BRANCH}."
+            else
+              echo "status=push_failed" >> "${GITHUB_OUTPUT}"
+              echo "Merge succeeded cleanly, but git push was rejected (e.g. upstream modified .github/workflows or branch rules)."
+            fi
+          else
+            git diff --name-only --diff-filter=U > /tmp/merge-conflicts.txt || true
+            git merge --abort
+            echo "status=conflict" >> "${GITHUB_OUTPUT}"
+            echo "Merge conflict detected; merge aborted without pushing."
+          fi
+
+      - name: Close resolved upstream sync issues
+        if: steps.check.outputs.status == 'merged'
+        run: |
+          set -euo pipefail
+          OPEN_ISSUES="$(gh issue list --state open --search '"[Upstream Sync]" in:title' --json number --jq '.[].number')"
+          for num in ${OPEN_ISSUES}; do
+            gh issue close "${num}" --comment "Resolved: automatically synced with \`${UPSTREAM_REPO}@${{ steps.check.outputs.upstream_short_sha }}\` in [workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+          done
+
+      - name: Open or update reminder issue on conflict or push failure
+        if: steps.check.outputs.status == 'conflict' || steps.check.outputs.status == 'push_failed'
+        env:
+          SYNC_STATUS: ${{ steps.check.outputs.status }}
+          UPSTREAM_SHORT_SHA: ${{ steps.check.outputs.upstream_short_sha }}
+          UPSTREAM_FULL_SHA: ${{ steps.check.outputs.upstream_full_sha }}
+          COMMIT_COUNT: ${{ steps.check.outputs.commit_count }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ "${SYNC_STATUS}" = "conflict" ]; then
+            TITLE="[Upstream Sync] Merge conflict with ${UPSTREAM_REPO}@${UPSTREAM_SHORT_SHA}"
+            REASON="自动合并 \`upstream/${UPSTREAM_BRANCH}\` 时出现冲突，已执行 \`git merge --abort\` 并停止推送（绝不强推）。"
+          else
+            TITLE="[Upstream Sync] Push blocked for ${UPSTREAM_REPO}@${UPSTREAM_SHORT_SHA}"
+            REASON="自动合并 \`upstream/${UPSTREAM_BRANCH}\` 无冲突，但推送被拒绝（通常是因为上游修改了 \`.github/workflows/*\` 或受分支保护规则限制），已停止推送。"
+          fi
+
+          CONFLICTS_SECTION=""
+          if [ -s /tmp/merge-conflicts.txt ]; then
+            CONFLICTS_SECTION="$(printf '### 冲突文件\n\n```\n%s\n```\n' "$(cat /tmp/merge-conflicts.txt)")"
+          fi
+
+          COMMITS_LIST="$(cat /tmp/upstream-commits.txt)"
+
+          cat > /tmp/sync-issue-body.md <<EOF
+          ${REASON}
+
+          - **上游仓库**：\`${UPSTREAM_REPO}\`
+          - **上游提交**：\`${UPSTREAM_FULL_SHA}\`（共 ${COMMIT_COUNT} 个新提交）
+          - **运行记录**：${RUN_URL}
+
+          ${CONFLICTS_SECTION}
+
+          ### 上游新增提交（最多显示 20 条）
+
+          \`\`\`text
+          ${COMMITS_LIST}
+          \`\`\`
+
+          ### 本地手动解决步骤
+
+          \`\`\`bash
+          git fetch upstream
+          git checkout main
+          git merge upstream/main
+          # 解决冲突后运行测试并推送（不要强推）
+          pnpm run check && pnpm run check:tests
+          git push origin main
+          \`\`\`
+          EOF
+
+          EXISTING_NUMBER="$(gh issue list --state open --search '"[Upstream Sync]" in:title' --json number,title --jq '.[0].number // empty')"
+          EXISTING_TITLE="$(gh issue list --state open --search '"[Upstream Sync]" in:title' --json number,title --jq '.[0].title // empty')"
+
+          if [ -n "${EXISTING_NUMBER}" ]; then
+            if [ "${EXISTING_TITLE}" = "${TITLE}" ]; then
+              echo "Open reminder issue #${EXISTING_NUMBER} already exists for ${UPSTREAM_SHORT_SHA}; skipping duplicate."
+            else
+              gh issue edit "${EXISTING_NUMBER}" --title "${TITLE}" --body-file /tmp/sync-issue-body.md
+              gh issue comment "${EXISTING_NUMBER}" --body "上游已更新至 \`${UPSTREAM_SHORT_SHA}\`，自动同步仍需手动处理。详见更新后的 Issue 正文（[运行记录](${RUN_URL})）。"
+            fi
+          else
+            gh issue create --title "${TITLE}" --body-file /tmp/sync-issue-body.md
+          fi
+
+          exit 1
