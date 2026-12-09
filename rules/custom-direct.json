@@ -2,8 +2,26 @@
   "version": 3,
   "rules": [
     {
-      "domain_regex": [
-        "a^"
+      "type": "logical",
+      "mode": "and",
+      "rules": [
+        {
+          "domain_suffix": [
+            "gamebanana.com"
+          ]
+        },
+        {
+          "domain": [
+            "images.gamebanana.com"
+          ],
+          "domain_suffix": [
+            "files.gamebanana.com"
+          ],
+          "domain_keyword": [
+            "filecache"
+          ],
+          "invert": true
+        }
       ]
     }
   ]

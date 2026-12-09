@@ -2,8 +2,14 @@
   "version": 3,
   "rules": [
     {
-      "domain_regex": [
-        "a^"
+      "domain": [
+        "images.gamebanana.com"
+      ],
+      "domain_suffix": [
+        "files.gamebanana.com"
+      ],
+      "domain_keyword": [
+        "filecache"
       ]
     }
   ]

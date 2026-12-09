@@ -1,0 +1,37 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain_suffix": [
+        "log.snssdk.com",
+        "applog.snssdk.com",
+        "rtlog.snssdk.com",
+        "rtapplog.snssdk.com",
+        "mon.snssdk.com",
+        "apmlog.snssdk.com",
+        "apmplus.volces.com",
+        "cgi.qplus.com",
+        "aspect-upush.umeng.com",
+        "errnewlog.umeng.com",
+        "errnewlogos.umeng.com",
+        "applog.uc.cn",
+        "applog-perf.uc.cn",
+        "gjapplog.ucweb.com",
+        "up4.ucweb.com",
+        "applog.lc.quark.cn",
+        "h-adashx.ut.taobao.com",
+        "h-adashx4bc.ut.taobao.com",
+        "aes-1.cn-wulanchabu.log.aliyuncs.com",
+        "app-monitor.ele.me",
+        "bugtrace.3g.qq.com",
+        "pingma.qq.com",
+        "log.tpns.tencent.com",
+        "rttgpsreport.map.qq.com",
+        "logs.amap.com",
+        "statistic.live.126.net",
+        "log.iflytek.com",
+        "collect.ux.21cn.com"
+      ]
+    }
+  ]
+}
