@@ -5,6 +5,12 @@ on:
     # Daily at 03:15 UTC (11:15 Asia/Shanghai)
     - cron: "15 3 * * *"
   workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "Deploy to Cloudflare even if already up to date"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -18,6 +24,9 @@ jobs:
   sync:
     if: github.repository == 'ykonut/sub-store-cloudflare'
     runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.check.outputs.status }}
+      upstream_short_sha: ${{ steps.check.outputs.upstream_short_sha }}
     env:
       UPSTREAM_REPO: realchendahuang/sub-store-cloudflare
       UPSTREAM_BRANCH: main
@@ -149,3 +158,70 @@ jobs:
           fi
 
           exit 1
+
+  deploy:
+    needs: sync
+    if: github.repository == 'ykonut/sub-store-cloudflare' && (needs.sync.outputs.status == 'merged' || (github.event_name == 'workflow_dispatch' && inputs.force_deploy == true))
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+      CF_CUSTOM_DOMAIN: ${{ secrets.CF_CUSTOM_DOMAIN }}
+
+    steps:
+      - name: Check required Cloudflare secrets
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${CLOUDFLARE_API_TOKEN}" ] && missing="${missing} CLOUDFLARE_API_TOKEN"
+          [ -z "${CLOUDFLARE_ACCOUNT_ID}" ] && missing="${missing} CLOUDFLARE_ACCOUNT_ID"
+          [ -z "${CF_D1_DATABASE_ID}" ] && missing="${missing} CF_D1_DATABASE_ID"
+          if [ -n "${missing}" ]; then
+            echo "::error::Missing required GitHub Actions secrets:${missing}"
+            exit 1
+          fi
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend and worker scripts
+        run: pnpm run build
+
+      - name: Render CI wrangler config
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = "cloudflare/wrangler.jsonc";
+            const raw = fs.readFileSync(path, "utf8");
+            const cfg = JSON.parse(raw);
+            cfg.workers_dev = false;
+            if (Array.isArray(cfg.d1_databases) && cfg.d1_databases[0]) {
+              cfg.d1_databases[0].database_id = process.env.CF_D1_DATABASE_ID;
+              cfg.d1_databases[0].migrations_dir = "./migrations";
+            }
+            if (process.env.CF_CUSTOM_DOMAIN) {
+              cfg.routes = [{ pattern: process.env.CF_CUSTOM_DOMAIN, custom_domain: true }];
+            }
+            fs.writeFileSync("cloudflare/wrangler.deploy.ci.jsonc", JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Apply D1 migrations
+        run: pnpm --dir cloudflare exec wrangler d1 migrations apply DB --remote --config wrangler.deploy.ci.jsonc
+
+      - name: Deploy Cloudflare Worker
+        run: pnpm --dir cloudflare exec wrangler deploy --config wrangler.deploy.ci.jsonc
